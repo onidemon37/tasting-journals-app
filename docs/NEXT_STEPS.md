@@ -21,7 +21,7 @@ Still intentionally local or incomplete:
 
 - Edit and delete have no authentication yet.
 - Production Flux integration has not been added.
-- Staging and production deployment overlays are not complete.
+- Production deployment integration and a staging overlay are not complete; example dev, lab, and prod overlays exist.
 - Image promotion Pull Requests are not complete.
 - `sociedade67.com` DNS and TLS are not configured.
 - The application currently has no user or member model.

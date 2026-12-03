@@ -5,6 +5,7 @@ metadata:
   labels:
     app.kubernetes.io/name: tasting-journals
 spec:
+  type: ClusterIP
   selector:
     app.kubernetes.io/name: tasting-journals
   ports:

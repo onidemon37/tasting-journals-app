@@ -155,6 +155,9 @@ The reusable Kubernetes base, when present, is rendered from:
 kubectl kustomize deploy/base
 ```
 
+Development, lab, and production overlays and optional routing examples are documented in
+[deploy/README.md](../deploy/README.md). Run `make k8s-validate` to render all deployment entry points.
+
 The optional local PostgreSQL and application environment is rendered from:
 
 ```bash

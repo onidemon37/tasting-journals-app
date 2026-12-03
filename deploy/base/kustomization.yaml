@@ -3,3 +3,9 @@ kind: Kustomization
 resources:
   - deployment.yaml
   - service.yaml
+  - pdb.yaml
+labels:
+  - pairs:
+      app.kubernetes.io/name: tasting-journals
+      app.kubernetes.io/part-of: tasting-journals-app
+    includeSelectors: false

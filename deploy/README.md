@@ -1,12 +1,63 @@
-# Deployment Manifests
+# Deploying tasting journals to Kubernetes
 
-The `base/` directory contains reusable Kubernetes resources for the tasting-journals application.
+The Kustomize base provides the application Deployment, ClusterIP Service and PodDisruptionBudget. It
+expects PostgreSQL and a `tasting-journal-db-app` Secret with a `DATABASE_URL` key. The init container
+also expects a TCP endpoint named `postgres` on port 5432 in the application's namespace; provide a Service
+with that name even if the database is external. The application runs its embedded schema migration at startup.
+The base retains the existing pinned image; select a verified, current image before deploying.
 
-It expects:
+The `dev` and `prod` overlays create the `tasting-journals` namespace with restricted Pod Security. They use
+the same namespace and are alternatives, not isolated environments; customize the namespace if both are needed.
+The base remains namespace-neutral for `optional/local-kubernetes/`.
 
-- an image that listens on port `8080`
-- `/healthz` and `/readyz` endpoints
-- a Secret named `tasting-journals-database` with a `DATABASE_URL` key
-- a PostgreSQL service named `postgres` in the same namespace
+```text
+deploy/
+  base/                   Deployment, Service, PodDisruptionBudget
+  components/namespace/   restricted namespace for the overlays
+  components/httproute/   example Gateway API HTTPRoute
+  components/ingress/     example classic Ingress
+  components/scheduling/  example node affinity and tolerations
+  overlays/dev/           development overlay
+  overlays/lab/           locally loaded image and NodePort
+  overlays/prod/          production image pin
+```
 
-Use `optional/local-kubernetes/` for a complete local PostgreSQL and application deployment.
+## Deploy
+
+Provision PostgreSQL, the `postgres` Service, and the database Secret separately. Use the actual database URL
+in the Secret; do not commit credentials. For example, create the namespace and create the Secret from a
+protected local file containing the URL:
+
+```sh
+kubectl create namespace tasting-journals --dry-run=client -o yaml | kubectl apply -f -
+kubectl -n tasting-journals create secret generic tasting-journal-db-app \
+  --from-file=DATABASE_URL=/path/to/database-url
+kubectl kustomize deploy/overlays/prod
+kubectl apply -k deploy/overlays/prod
+kubectl -n tasting-journals rollout status deploy/tasting-journals
+kubectl -n tasting-journals port-forward svc/tasting-journals 8080:80
+```
+
+Update the image tag in `overlays/prod/kustomization.yaml` when promoting a verified image. GHCR access
+may require a namespace-local image pull secret configured on the Deployment or its service account.
+The dev and lab overlays expect an existing CloudNativePG cluster named `tasting-journal-db`, its primary
+Service `tasting-journal-db-rw`, and the operator-generated `tasting-journal-db-app` Secret's `uri` key.
+They do not create the database. Change the dev patch if your cluster has a different name.
+The lab overlay uses `tasting-journals-app:dev` with pull policy `Never` and exposes NodePort 30080;
+build and load the image on each eligible node first. Dev uses a ClusterIP Service and port-forwarding.
+For a disposable local PostgreSQL example, see [optional/local-kubernetes](../optional/local-kubernetes/README.md).
+
+Both overlays retain one replica and use a Recreate rollout to avoid overlapping pods during normal updates,
+because each pod runs migrations at startup. This causes downtime during rollouts. The PDB allows disruption
+and does not provide high availability. Before scaling or running another deployment against the same database,
+implement and test safe concurrent migrations and adjust the PDB and rollout policy.
+
+## Optional exposure and scheduling
+
+The HTTPRoute, Ingress and scheduling components are examples and are not enabled by default. Edit their
+placeholder Gateway, host, TLS, node labels and tolerations before adding the desired component to an overlay.
+HTTPRoute requires Gateway API CRDs and an existing Gateway whose listener permits routes from the application
+namespace. Ingress requires an appropriate controller and TLS configuration.
+
+**Do not expose the application to untrusted users yet:** create, edit and delete operations have no
+authentication or authorization. Add access protection before publishing a route.
