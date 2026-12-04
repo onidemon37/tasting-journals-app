@@ -59,5 +59,8 @@ placeholder Gateway, host, TLS, node labels and tolerations before adding the de
 HTTPRoute requires Gateway API CRDs and an existing Gateway whose listener permits routes from the application
 namespace. Ingress requires an appropriate controller and TLS configuration.
 
-**Do not expose the application to untrusted users yet:** create, edit and delete operations have no
-authentication or authorization. Add access protection before publishing a route.
+The authentication-enabled application requires HTTPS for secure session cookies. The dev and lab
+overlays do not enable HTTPS; keep them private and use port-forwarding until a protected route is
+configured. See [the development guide](../docs/DEVELOPMENT.md#accounts-and-journal-privacy) for
+administrator bootstrap and the treatment of existing tastings before upgrading. Existing pinned images
+may predate authentication; verify the image version before relying on these protections.

@@ -16,16 +16,16 @@ Completed:
 - Minikube/Kind local Kubernetes example
 - Configurable `APP_NAME` branding
 - CI, GHCR image publishing, Release Please, and Dependabot configuration
+- Local accounts, single-use invitations, private member journals, and administrator-managed examples
 
 Still intentionally local or incomplete:
 
-- Edit and delete have no authentication yet.
+- Authentication changes need deployment, HTTPS, and operational review.
 - Production Flux integration has not been added.
 - Production deployment integration and a staging overlay are not complete; example dev, lab, and prod overlays exist.
 - Image promotion Pull Requests are not complete.
 - `sociedade67.com` DNS and TLS are not configured.
-- The application currently has no user or member model.
-- Login and invitation management are not implemented.
+- Account recovery and invitation revocation are not implemented.
 
 The application is intended to become part of a broader audit-oriented platform. Auditability is therefore a first-class requirement across application behavior, infrastructure, deployments, identities, secrets, and operational access.
 
