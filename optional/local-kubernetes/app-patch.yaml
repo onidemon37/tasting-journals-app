@@ -12,6 +12,8 @@ spec:
           env:
             - name: APP_NAME
               value: Sociedade 67
+            - name: AUTH_SECURE_COOKIES
+              value: "false"
           resources:
             requests:
               cpu: 25m

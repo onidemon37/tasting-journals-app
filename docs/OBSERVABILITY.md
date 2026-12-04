@@ -52,7 +52,7 @@ docker compose --profile synthetic up -d telemetrygen-traces telemetrygen-metric
 
 ## Viewing logs in Grafana (works today)
 
-1. Open http://localhost:3000 (no login needed, anonymous admin is enabled).
+1. Open <http://localhost:3000> (no login needed, anonymous admin is enabled).
 2. Left nav → **Explore** (compass icon).
 3. Top-left datasource dropdown → select **Loki**.
 4. Enter a query and run it (Shift+Enter or the blue "Run query" button):

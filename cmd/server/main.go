@@ -78,9 +78,12 @@ func (t Tasting) ABVDisplay() string {
 }
 
 type App struct {
-	db        *pgxpool.Pool
-	templates map[string]*template.Template
+	db            *pgxpool.Pool
+	templates     map[string]*template.Template
+	secureCookies bool
 }
+
+var errTastingNotFound = errors.New("tasting not found")
 
 func main() {
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, nil)))
@@ -105,13 +108,23 @@ func main() {
 	if err := migrate(ctx, pool); err != nil {
 		log.Fatal(err)
 	}
+	if len(os.Args) > 1 {
+		if err := runAdminCommand(ctx, pool, os.Args[1:], os.Stdin); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 
 	templates := make(map[string]*template.Template)
 	appName := env("APP_NAME", "Tasting Journals")
-	for _, page := range []string{"home.html", "tastings.html", "tasting.html", "new-tasting.html", "edit-tasting.html"} {
-		templates[page] = template.Must(template.New(page).Funcs(template.FuncMap{"appName": func() string { return appName }}).ParseFS(templatesFS, "templates/layout.html", "templates/"+page))
+	for _, page := range []string{"home.html", "tastings.html", "tasting.html", "new-tasting.html", "edit-tasting.html", "login.html", "register.html", "invitations.html"} {
+		templates[page] = template.Must(template.New(page).Funcs(template.FuncMap{"appName": func() string { return appName }, "csrf": func() string { return "" }, "currentUser": func() *authUser { return nil }}).ParseFS(templatesFS, "templates/layout.html", "templates/"+page))
 	}
-	app := &App{db: pool, templates: templates}
+	secureCookies := env("AUTH_SECURE_COOKIES", "true")
+	if secureCookies != "true" && secureCookies != "false" {
+		log.Fatal("AUTH_SECURE_COOKIES must be true or false")
+	}
+	app := &App{db: pool, templates: templates, secureCookies: secureCookies == "true"}
 	server := &http.Server{Addr: env("APP_ADDRESS", ":8080"), Handler: app.routes(), ReadHeaderTimeout: 5 * time.Second}
 	slog.Default().Info("server listening", "address", server.Addr)
 	log.Fatal(server.ListenAndServe())
@@ -125,12 +138,16 @@ func env(key, fallback string) string {
 }
 
 func migrate(ctx context.Context, pool *pgxpool.Pool) error {
-	contents, err := migrations.ReadFile("migrations/001_initial.sql")
-	if err != nil {
-		return err
+	for _, file := range []string{"migrations/001_initial.sql", "migrations/002_auth.sql"} {
+		contents, err := migrations.ReadFile(file)
+		if err != nil {
+			return err
+		}
+		if _, err := pool.Exec(ctx, string(contents)); err != nil {
+			return fmt.Errorf("apply %s: %w", file, err)
+		}
 	}
-	_, err = pool.Exec(ctx, string(contents))
-	return err
+	return nil
 }
 
 func (a *App) routes() http.Handler {
@@ -146,6 +163,13 @@ func (a *App) routes() http.Handler {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ready"})
 	})
 	mux.Handle("GET /static.css", http.FileServer(http.FS(staticFS)))
+	mux.HandleFunc("GET /login", a.loginPage)
+	mux.HandleFunc("POST /login", a.login)
+	mux.HandleFunc("POST /logout", a.logout)
+	mux.HandleFunc("GET /register", a.registerPage)
+	mux.HandleFunc("POST /register", a.register)
+	mux.HandleFunc("GET /admin/invitations", a.invitationsPage)
+	mux.HandleFunc("POST /admin/invitations", a.createInvitation)
 	mux.HandleFunc("GET /api/tastings", a.listTastings)
 	mux.HandleFunc("POST /api/tastings", a.createTasting)
 	mux.HandleFunc("GET /api/tastings/{id}", a.getTasting)
@@ -160,7 +184,7 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("GET /tastings/{id}", a.tastingPage)
 	mux.HandleFunc("GET /", a.homePage)
 	mux.Handle("GET /metrics", promhttp.Handler())
-	return logging(mux)
+	return logging(mux, a.authenticate)
 }
 
 type loggingResponseWriter struct {
@@ -180,7 +204,8 @@ func (w *loggingResponseWriter) Write(body []byte) (int, error) {
 	return w.ResponseWriter.Write(body)
 }
 
-func logging(mux *http.ServeMux) http.Handler {
+func logging(mux *http.ServeMux, middleware func(http.Handler) http.Handler) http.Handler {
+	handler := middleware(mux)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		requestID := r.Header.Get("X-Request-ID")
@@ -202,7 +227,7 @@ func logging(mux *http.ServeMux) http.Handler {
 
 		response := &loggingResponseWriter{ResponseWriter: w}
 		response.Header().Set("X-Request-ID", requestID)
-		mux.ServeHTTP(response, r.WithContext(context.WithValue(ctx, requestIDKey{}, requestID)))
+		handler.ServeHTTP(response, r.WithContext(context.WithValue(ctx, requestIDKey{}, requestID)))
 		status := response.status
 		if status == 0 {
 			status = http.StatusOK
@@ -255,7 +280,7 @@ func newRequestID() string {
 	return fmt.Sprintf("%x", value)
 }
 
-func (a *App) homePage(w http.ResponseWriter, r *http.Request) { a.render(w, "home.html", nil) }
+func (a *App) homePage(w http.ResponseWriter, r *http.Request) { a.render(w, r, "home.html", nil) }
 
 func (a *App) tastingsPage(w http.ResponseWriter, r *http.Request) {
 	tastings, err := a.queryTastings(r.Context(), r.URL.Query().Get("q"))
@@ -263,16 +288,25 @@ func (a *App) tastingsPage(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	a.render(w, "tastings.html", map[string]any{"Tastings": tastings, "Query": r.URL.Query().Get("q")})
+	a.render(w, r, "tastings.html", map[string]any{"Tastings": tastings, "Query": r.URL.Query().Get("q")})
 }
 
 func (a *App) newTastingPage(w http.ResponseWriter, r *http.Request) {
-	a.render(w, "new-tasting.html", nil)
+	a.render(w, r, "new-tasting.html", nil)
 }
 
 func (a *App) editTastingPage(w http.ResponseWriter, r *http.Request) {
 	id, err := pathID(r)
 	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	allowed, err := a.canEdit(r.Context(), id)
+	if err != nil {
+		authError(w, "check tasting access", err)
+		return
+	}
+	if !allowed {
 		http.NotFound(w, r)
 		return
 	}
@@ -285,7 +319,7 @@ func (a *App) editTastingPage(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	a.render(w, "edit-tasting.html", tasting)
+	a.render(w, r, "edit-tasting.html", tasting)
 }
 
 func (a *App) createTastingFromForm(w http.ResponseWriter, r *http.Request) {
@@ -330,6 +364,10 @@ func (a *App) updateTastingFromForm(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := a.saveTasting(r.Context(), tasting, id); err != nil {
+		if errors.Is(err, errTastingNotFound) {
+			http.NotFound(w, r)
+			return
+		}
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -342,7 +380,8 @@ func (a *App) deleteTastingFromForm(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	result, err := a.db.Exec(r.Context(), "DELETE FROM tastings WHERE id = $1", id)
+	user := currentUser(r)
+	result, err := a.db.Exec(r.Context(), "DELETE FROM tastings WHERE id = $1 AND (owner_id = $2 OR (owner_id IS NULL AND $3))", id, user.ID, user.Admin)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -369,7 +408,15 @@ func (a *App) tastingPage(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	a.render(w, "tasting.html", tasting)
+	allowed, err := a.canEdit(r.Context(), id)
+	if err != nil {
+		authError(w, "check tasting access", err)
+		return
+	}
+	a.render(w, r, "tasting.html", struct {
+		Tasting
+		CanEdit bool
+	}{tasting, allowed})
 }
 
 func (a *App) listTastings(w http.ResponseWriter, r *http.Request) {
@@ -440,6 +487,10 @@ func (a *App) updateTasting(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := a.saveTasting(r.Context(), input, id); err != nil {
+		if errors.Is(err, errTastingNotFound) {
+			writeErrorStatus(w, http.StatusNotFound, "tasting not found")
+			return
+		}
 		writeError(w, err)
 		return
 	}
@@ -453,7 +504,8 @@ func (a *App) deleteTasting(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	result, err := a.db.Exec(r.Context(), "DELETE FROM tastings WHERE id = $1", id)
+	user := currentUser(r)
+	result, err := a.db.Exec(r.Context(), "DELETE FROM tastings WHERE id = $1 AND (owner_id = $2 OR (owner_id IS NULL AND $3))", id, user.ID, user.Admin)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -467,7 +519,7 @@ func (a *App) deleteTasting(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) queryTastings(ctx context.Context, query string) ([]Tasting, error) {
 	pattern := "%" + strings.TrimSpace(query) + "%"
-	rows, err := a.db.Query(ctx, `SELECT id,name,distillery,region,country,age,abv,cask_type,bottler,rating,date_tasted,tags,nose,palate,finish,overall,what_learned FROM tastings WHERE ($1 = '%%' OR name ILIKE $1 OR distillery ILIKE $1 OR region ILIKE $1 OR overall ILIKE $1 OR EXISTS (SELECT 1 FROM unnest(tags) tag WHERE tag ILIKE $1)) ORDER BY date_tasted DESC, id DESC`, pattern)
+	rows, err := a.db.Query(ctx, `SELECT id,name,distillery,region,country,age,abv,cask_type,bottler,rating,date_tasted,tags,nose,palate,finish,overall,what_learned FROM tastings WHERE (owner_id IS NULL OR owner_id = $2) AND ($1 = '%%' OR name ILIKE $1 OR distillery ILIKE $1 OR region ILIKE $1 OR overall ILIKE $1 OR EXISTS (SELECT 1 FROM unnest(tags) tag WHERE tag ILIKE $1)) ORDER BY date_tasted DESC, id DESC`, pattern, userID(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -484,7 +536,7 @@ func (a *App) queryTastings(ctx context.Context, query string) ([]Tasting, error
 }
 
 func (a *App) findTasting(ctx context.Context, id int64) (Tasting, error) {
-	row := a.db.QueryRow(ctx, `SELECT id,name,distillery,region,country,age,abv,cask_type,bottler,rating,date_tasted,tags,nose,palate,finish,overall,what_learned FROM tastings WHERE id = $1`, id)
+	row := a.db.QueryRow(ctx, `SELECT id,name,distillery,region,country,age,abv,cask_type,bottler,rating,date_tasted,tags,nose,palate,finish,overall,what_learned FROM tastings WHERE id = $1 AND (owner_id IS NULL OR owner_id = $2)`, id, userID(ctx))
 	return scanTasting(row)
 }
 
@@ -505,10 +557,11 @@ func (a *App) saveTasting(ctx context.Context, t Tasting, id int64) (int64, erro
 	}
 	if id == 0 {
 		returnID := int64(0)
-		err := a.db.QueryRow(ctx, `INSERT INTO tastings (name,distillery,region,country,age,abv,cask_type,bottler,rating,date_tasted,tags,nose,palate,finish,overall,what_learned) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) RETURNING id`, t.Name, t.Distillery, t.Region, t.Country, t.Age, t.ABV, t.CaskType, t.Bottler, t.Rating, t.DateTasted, t.Tags, t.Nose, t.Palate, t.Finish, t.Overall, t.WhatLearned).Scan(&returnID)
+		err := a.db.QueryRow(ctx, `INSERT INTO tastings (name,distillery,region,country,age,abv,cask_type,bottler,rating,date_tasted,tags,nose,palate,finish,overall,what_learned,owner_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) RETURNING id`, t.Name, t.Distillery, t.Region, t.Country, t.Age, t.ABV, t.CaskType, t.Bottler, t.Rating, t.DateTasted, t.Tags, t.Nose, t.Palate, t.Finish, t.Overall, t.WhatLearned, userID(ctx)).Scan(&returnID)
 		return returnID, err
 	}
-	result, err := a.db.Exec(ctx, `UPDATE tastings SET name=$1,distillery=$2,region=$3,country=$4,age=$5,abv=$6,cask_type=$7,bottler=$8,rating=$9,date_tasted=$10,tags=$11,nose=$12,palate=$13,finish=$14,overall=$15,what_learned=$16,updated_at=now() WHERE id=$17`, t.Name, t.Distillery, t.Region, t.Country, t.Age, t.ABV, t.CaskType, t.Bottler, t.Rating, t.DateTasted, t.Tags, t.Nose, t.Palate, t.Finish, t.Overall, t.WhatLearned, id)
+	u, _ := ctx.Value(authContextKey{}).(*authUser)
+	result, err := a.db.Exec(ctx, `UPDATE tastings SET name=$1,distillery=$2,region=$3,country=$4,age=$5,abv=$6,cask_type=$7,bottler=$8,rating=$9,date_tasted=$10,tags=$11,nose=$12,palate=$13,finish=$14,overall=$15,what_learned=$16,updated_at=now() WHERE id=$17 AND (owner_id=$18 OR (owner_id IS NULL AND $19))`, t.Name, t.Distillery, t.Region, t.Country, t.Age, t.ABV, t.CaskType, t.Bottler, t.Rating, t.DateTasted, t.Tags, t.Nose, t.Palate, t.Finish, t.Overall, t.WhatLearned, id, u.ID, u.Admin)
 	return id, errOrNotFound(result, err)
 }
 
@@ -517,19 +570,28 @@ func errOrNotFound(result pgconnCommandTag, err error) error {
 		return err
 	}
 	if result.RowsAffected() == 0 {
-		return errors.New("tasting not found")
+		return errTastingNotFound
 	}
 	return nil
 }
 
 type pgconnCommandTag interface{ RowsAffected() int64 }
 
-func (a *App) render(w http.ResponseWriter, name string, data any) {
+func (a *App) render(w http.ResponseWriter, r *http.Request, name string, data any) {
 	page, ok := a.templates[name]
 	if !ok {
 		http.Error(w, "page not found", http.StatusInternalServerError)
 		return
 	}
+	page, err := page.Clone()
+	if err != nil {
+		authError(w, "clone template", err)
+		return
+	}
+	page = page.Funcs(template.FuncMap{"csrf": func() string {
+		token, _ := r.Context().Value(csrfContextKey{}).(string)
+		return token
+	}, "currentUser": func() *authUser { return currentUser(r) }})
 	if err := page.ExecuteTemplate(w, name, data); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 	}
