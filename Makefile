@@ -110,6 +110,7 @@ k8s-render:
 k8s-validate: k8s-render
 	kubectl kustomize deploy/overlays/dev >/dev/null
 	kubectl kustomize deploy/overlays/lab >/dev/null
+	kubectl kustomize deploy/overlays/local-https >/dev/null
 	kubectl kustomize deploy/overlays/prod >/dev/null
 	kubectl kustomize optional/local-kubernetes >/dev/null
 	printf '%s\n' 'Kubernetes manifests are valid.'

@@ -19,6 +19,7 @@ deploy/
   components/scheduling/  example node affinity and tolerations
   overlays/dev/           development overlay
   overlays/lab/           locally loaded image and NodePort
+  overlays/local-https/   localhost TLS proxy and secure cookies
   overlays/prod/          production image pin
 ```
 
@@ -75,3 +76,34 @@ overlays do not enable HTTPS; keep them private and use port-forwarding until a 
 configured. See [the development guide](../docs/DEVELOPMENT.md#accounts-and-journal-privacy) for
 administrator bootstrap and the treatment of existing tastings before upgrading. Existing pinned images
 may predate authentication; verify the image version before relying on these protections.
+
+## Local HTTPS
+
+The `local-https` overlay adds a TLS proxy with a ClusterIP Service and enables secure cookies. It
+uses the dev overlay's image and existing CloudNativePG database; it does not provision PostgreSQL.
+Select the intended Kubernetes context and provision the namespace and database prerequisites described
+above before deploying. It expects a `tasting-journals-local-https` TLS Secret containing a certificate
+and private key valid for `localhost`. Create that Secret once before applying the overlay:
+
+```sh
+kubectl -n tasting-journals create secret tls tasting-journals-local-https \
+  --cert=/path/to/localhost.crt --key=/path/to/localhost.key
+make k8s-validate
+kubectl apply -k deploy/overlays/local-https
+kubectl -n tasting-journals rollout status deploy/tasting-journals-local-https
+kubectl -n tasting-journals rollout status deploy/tasting-journals
+kubectl -n tasting-journals port-forward svc/tasting-journals-local-https 8443:443
+```
+
+Install the certificate authority's **certificate** in the client operating system or browser trust
+store, then open <https://localhost:8443>. Verify the connection with
+`curl --fail https://localhost:8443/healthz`; do not use `-k`, which bypasses certificate verification.
+Firefox may require its own CA trust configuration. The port-forward must remain running while accessing
+the app. Reapply the `local-https` overlay for updates: applying the plain dev overlay can remove the
+secure-cookie setting.
+
+Never commit or share the CA private key or the localhost private key. The TLS proxy terminates HTTPS;
+its connection to the app Service inside the cluster is HTTP, and the plain HTTP ClusterIP remains
+reachable inside the cluster. Do not expose it directly. For Cloudflare or other external access, use a
+properly configured ingress, DNS and publicly trusted certificate instead of this localhost-only
+certificate.
