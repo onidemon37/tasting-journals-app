@@ -52,6 +52,17 @@ because each pod runs migrations at startup. This causes downtime during rollout
 and does not provide high availability. Before scaling or running another deployment against the same database,
 implement and test safe concurrent migrations and adjust the PDB and rollout policy.
 
+## Database backups
+
+The app overlays do not configure backups. A persistent volume protects data across pod restarts but is
+not a backup. Configure scheduled PostgreSQL backups and WAL archiving on the CloudNativePG cluster through
+the repository that manages the database, using the platform's storage and secret-management conventions.
+
+Choose a backup destination separate from the database volume, set retention and protect its credentials.
+Monitor backup and WAL-archive failures. Restore a backup into a separate test cluster, check that tasting
+records are readable, and repeat the restore test regularly. Do not restore over the running database.
+Until a successful backup and restore are verified, do not treat the database as protected.
+
 ## Optional exposure and scheduling
 
 The HTTPRoute, Ingress and scheduling components are examples and are not enabled by default. Edit their

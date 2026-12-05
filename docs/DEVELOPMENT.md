@@ -60,7 +60,10 @@ The credentials in `docker-compose.yml` are development-only and must not be reu
 
 The application displays shared example tastings to visitors. Signed-in users can create and manage
 their own private tastings; even administrators cannot view another user's private tastings.
-Administrators can edit or delete shared examples and create single-use invitations valid for 24 hours.
+Shared examples appear separately from personal journals. Administrators can choose a private tasting
+or a shared example when creating an entry; only administrators can edit or delete shared examples.
+Administrators can also create single-use invitations valid for 24 hours. An entry's visibility cannot
+be changed after creation.
 
 **Before upgrading an existing database:** all tastings created before accounts are installed become
 public shared examples. Remove any non-example data or migrate it to an owner before making the app
@@ -112,6 +115,8 @@ A different deployment can use the same application image with another name.
 The Go service provides the routes below. Reads return public examples plus the authenticated user's
 private tastings. Writes require a session cookie, a CSRF token in `X-CSRF-Token`, and an `Origin` or
 `Referer` matching the application host. A browser page exposes the CSRF token in its `csrf-token` meta tag.
+An administrator can set `"shared": true` when creating a tasting through the API. Omit it for a private
+entry. The list API continues to return both shared examples and the authenticated user's entries.
 
 ```text
 GET    /api/tastings?q=term

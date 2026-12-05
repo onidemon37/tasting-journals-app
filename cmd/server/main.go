@@ -176,6 +176,7 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("PUT /api/tastings/{id}", a.updateTasting)
 	mux.HandleFunc("DELETE /api/tastings/{id}", a.deleteTasting)
 	mux.HandleFunc("GET /tastings", a.tastingsPage)
+	mux.HandleFunc("GET /examples", a.examplesPage)
 	mux.HandleFunc("GET /tastings/new", a.newTastingPage)
 	mux.HandleFunc("POST /tastings", a.createTastingFromForm)
 	mux.HandleFunc("GET /tastings/{id}/edit", a.editTastingPage)
@@ -283,12 +284,24 @@ func newRequestID() string {
 func (a *App) homePage(w http.ResponseWriter, r *http.Request) { a.render(w, r, "home.html", nil) }
 
 func (a *App) tastingsPage(w http.ResponseWriter, r *http.Request) {
-	tastings, err := a.queryTastings(r.Context(), r.URL.Query().Get("q"))
+	a.tastingListPage(w, r, false)
+}
+
+func (a *App) examplesPage(w http.ResponseWriter, r *http.Request) {
+	a.tastingListPage(w, r, true)
+}
+
+func (a *App) tastingListPage(w http.ResponseWriter, r *http.Request, shared bool) {
+	scope := "personal"
+	if shared {
+		scope = "shared"
+	}
+	tastings, err := a.queryTastings(r.Context(), r.URL.Query().Get("q"), scope)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	a.render(w, r, "tastings.html", map[string]any{"Tastings": tastings, "Query": r.URL.Query().Get("q")})
+	a.render(w, r, "tastings.html", map[string]any{"Tastings": tastings, "Query": r.URL.Query().Get("q"), "Shared": shared})
 }
 
 func (a *App) newTastingPage(w http.ResponseWriter, r *http.Request) {
@@ -336,7 +349,17 @@ func (a *App) createTastingFromForm(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	id, err := a.saveTasting(r.Context(), tasting, 0)
+	visibility := r.PostForm.Get("visibility")
+	if visibility != "" && visibility != "private" && visibility != "shared" {
+		http.Error(w, "invalid visibility", http.StatusBadRequest)
+		return
+	}
+	shared := visibility == "shared"
+	if shared && !currentUser(r).Admin {
+		http.Error(w, "only administrators can create shared examples", http.StatusForbidden)
+		return
+	}
+	id, err := a.saveTasting(r.Context(), tasting, 0, shared)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -363,7 +386,7 @@ func (a *App) updateTastingFromForm(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	if _, err := a.saveTasting(r.Context(), tasting, id); err != nil {
+	if _, err := a.saveTasting(r.Context(), tasting, id, false); err != nil {
 		if errors.Is(err, errTastingNotFound) {
 			http.NotFound(w, r)
 			return
@@ -420,7 +443,7 @@ func (a *App) tastingPage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) listTastings(w http.ResponseWriter, r *http.Request) {
-	tastings, err := a.queryTastings(r.Context(), r.URL.Query().Get("q"))
+	tastings, err := a.queryTastings(r.Context(), r.URL.Query().Get("q"), "visible")
 	if err != nil {
 		writeError(w, err)
 		return
@@ -447,7 +470,10 @@ func (a *App) getTasting(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) createTasting(w http.ResponseWriter, r *http.Request) {
-	var input Tasting
+	var input struct {
+		Tasting
+		Shared bool `json:"shared,omitempty"`
+	}
 	if err := decodeJSON(r, &input); err != nil {
 		writeErrorStatus(w, http.StatusBadRequest, err.Error())
 		return
@@ -455,11 +481,15 @@ func (a *App) createTasting(w http.ResponseWriter, r *http.Request) {
 	if input.Tags == nil {
 		input.Tags = []string{}
 	}
-	if err := validate(input); err != nil {
+	if err := validate(input.Tasting); err != nil {
 		writeErrorStatus(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	id, err := a.saveTasting(r.Context(), input, 0)
+	if input.Shared && !currentUser(r).Admin {
+		writeErrorStatus(w, http.StatusForbidden, "only administrators can create shared examples")
+		return
+	}
+	id, err := a.saveTasting(r.Context(), input.Tasting, 0, input.Shared)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -486,7 +516,7 @@ func (a *App) updateTasting(w http.ResponseWriter, r *http.Request) {
 		writeErrorStatus(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if _, err := a.saveTasting(r.Context(), input, id); err != nil {
+	if _, err := a.saveTasting(r.Context(), input, id, false); err != nil {
 		if errors.Is(err, errTastingNotFound) {
 			writeErrorStatus(w, http.StatusNotFound, "tasting not found")
 			return
@@ -517,9 +547,9 @@ func (a *App) deleteTasting(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (a *App) queryTastings(ctx context.Context, query string) ([]Tasting, error) {
+func (a *App) queryTastings(ctx context.Context, query, scope string) ([]Tasting, error) {
 	pattern := "%" + strings.TrimSpace(query) + "%"
-	rows, err := a.db.Query(ctx, `SELECT id,name,distillery,region,country,age,abv,cask_type,bottler,rating,date_tasted,tags,nose,palate,finish,overall,what_learned FROM tastings WHERE (owner_id IS NULL OR owner_id = $2) AND ($1 = '%%' OR name ILIKE $1 OR distillery ILIKE $1 OR region ILIKE $1 OR overall ILIKE $1 OR EXISTS (SELECT 1 FROM unnest(tags) tag WHERE tag ILIKE $1)) ORDER BY date_tasted DESC, id DESC`, pattern, userID(ctx))
+	rows, err := a.db.Query(ctx, `SELECT id,name,distillery,region,country,age,abv,cask_type,bottler,rating,date_tasted,tags,nose,palate,finish,overall,what_learned FROM tastings WHERE (($3 = 'shared' AND owner_id IS NULL) OR ($3 = 'personal' AND owner_id = $2) OR ($3 = 'visible' AND (owner_id IS NULL OR owner_id = $2))) AND ($1 = '%%' OR name ILIKE $1 OR distillery ILIKE $1 OR region ILIKE $1 OR overall ILIKE $1 OR EXISTS (SELECT 1 FROM unnest(tags) tag WHERE tag ILIKE $1)) ORDER BY date_tasted DESC, id DESC`, pattern, userID(ctx), scope)
 	if err != nil {
 		return nil, err
 	}
@@ -548,7 +578,7 @@ func scanTasting(row scanner) (Tasting, error) {
 	return t, err
 }
 
-func (a *App) saveTasting(ctx context.Context, t Tasting, id int64) (int64, error) {
+func (a *App) saveTasting(ctx context.Context, t Tasting, id int64, shared bool) (int64, error) {
 	if t.Tags == nil {
 		t.Tags = []string{}
 	}
@@ -556,8 +586,16 @@ func (a *App) saveTasting(ctx context.Context, t Tasting, id int64) (int64, erro
 		t.DateTasted = time.Now().UTC()
 	}
 	if id == 0 {
+		u, _ := ctx.Value(authContextKey{}).(*authUser)
+		if u == nil || (shared && !u.Admin) {
+			return 0, errors.New("not authorized to create tasting")
+		}
+		var ownerID *int64
+		if !shared {
+			ownerID = &u.ID
+		}
 		returnID := int64(0)
-		err := a.db.QueryRow(ctx, `INSERT INTO tastings (name,distillery,region,country,age,abv,cask_type,bottler,rating,date_tasted,tags,nose,palate,finish,overall,what_learned,owner_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) RETURNING id`, t.Name, t.Distillery, t.Region, t.Country, t.Age, t.ABV, t.CaskType, t.Bottler, t.Rating, t.DateTasted, t.Tags, t.Nose, t.Palate, t.Finish, t.Overall, t.WhatLearned, userID(ctx)).Scan(&returnID)
+		err := a.db.QueryRow(ctx, `INSERT INTO tastings (name,distillery,region,country,age,abv,cask_type,bottler,rating,date_tasted,tags,nose,palate,finish,overall,what_learned,owner_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) RETURNING id`, t.Name, t.Distillery, t.Region, t.Country, t.Age, t.ABV, t.CaskType, t.Bottler, t.Rating, t.DateTasted, t.Tags, t.Nose, t.Palate, t.Finish, t.Overall, t.WhatLearned, ownerID).Scan(&returnID)
 		return returnID, err
 	}
 	u, _ := ctx.Value(authContextKey{}).(*authUser)

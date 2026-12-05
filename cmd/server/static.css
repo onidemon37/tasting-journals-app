@@ -56,8 +56,8 @@ h1 em { color: #d76442; }
 .tasting-form fieldset { border: 0; border-top: 1px solid #d2d4ca; margin: 0; padding: 30px 0; }
 .tasting-form legend { color: #21332d; font: .75rem 'DM Mono'; letter-spacing: .08em; text-transform: uppercase; }
 .tasting-form label { color: #607067; display: grid; font: .72rem 'DM Mono'; gap: 8px; margin-top: 22px; text-transform: uppercase; }
-.tasting-form input, .tasting-form textarea { background: #f3f2ec; border: 1px solid #cdd2c9; border-radius: 0; color: #21332d; font: 1rem 'DM Sans'; padding: 12px; text-transform: none; }
-.tasting-form input:focus, .tasting-form textarea:focus { border-color: #d76442; outline: 2px solid #f0c3b4; outline-offset: 1px; }
+.tasting-form input, .tasting-form textarea, .tasting-form select { background: #f3f2ec; border: 1px solid #cdd2c9; border-radius: 0; color: #21332d; font: 1rem 'DM Sans'; padding: 12px; text-transform: none; }
+.tasting-form input:focus, .tasting-form textarea:focus, .tasting-form select:focus { border-color: #d76442; outline: 2px solid #f0c3b4; outline-offset: 1px; }
 .tasting-form small { color: #607067; font: .7rem 'DM Sans'; text-transform: none; }
 .form-grid { display: grid; gap: 0 20px; grid-template-columns: 1fr 1fr; }
 .form-actions { align-items: center; display: flex; justify-content: space-between; }

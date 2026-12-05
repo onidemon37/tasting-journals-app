@@ -11,4 +11,4 @@ components:
   # - ../../components/scheduling
 images:
   - name: ghcr.io/onidemon37/tasting-journals-app
-    newTag: sha-5cbd12c
+    newTag: sha-30de4f7
