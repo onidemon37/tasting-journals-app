@@ -7,7 +7,7 @@ spec:
     spec:
       containers:
         - name: app
-          image: ghcr.io/onidemon37/tasting-journals-app:sha-5cbd12c
+          image: ghcr.io/onidemon37/tasting-journals-app:sha-30de4f7
           imagePullPolicy: IfNotPresent
           env:
             - name: APP_NAME

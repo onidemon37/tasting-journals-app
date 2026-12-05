@@ -39,7 +39,7 @@ spec:
               type: RuntimeDefault
       containers:
         - name: app
-          image: ghcr.io/onidemon37/tasting-journals-app:sha-4df5541
+          image: ghcr.io/onidemon37/tasting-journals-app
           imagePullPolicy: IfNotPresent
           env:
             - name: DATABASE_URL

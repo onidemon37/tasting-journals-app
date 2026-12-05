@@ -178,6 +178,76 @@ func TestAuthenticationAndJournalIsolation(t *testing.T) {
 			t.Fatalf("create tasting: %d %s", code, body)
 		}
 	}
+	if code, body := post(admin, "/tastings", url.Values{"name": {"Admin shared"}, "visibility": {"shared"}}); code != http.StatusSeeOther {
+		t.Fatalf("admin shared creation: %d %s", code, body)
+	}
+	if code, _ := post(member, "/tastings", url.Values{"name": {"Forged shared"}, "visibility": {"shared"}}); code != http.StatusForbidden {
+		t.Fatalf("member shared creation returned %d", code)
+	}
+	if code, _ := post(admin, "/tastings", url.Values{"name": {"Invalid"}, "visibility": {"unexpected"}}); code != http.StatusBadRequest {
+		t.Fatalf("invalid visibility returned %d", code)
+	}
+	for _, item := range []struct {
+		client *http.Client
+		status int
+	}{
+		{admin, http.StatusCreated},
+		{member, http.StatusForbidden},
+	} {
+		token := csrf(item.client)
+		req, err := http.NewRequest(http.MethodPost, server.URL+"/api/tastings", strings.NewReader(`{"name":"API shared","shared":true}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Origin", server.URL)
+		req.Header.Set("X-CSRF-Token", token)
+		res, err := item.client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != item.status {
+			t.Fatalf("API shared creation: got %d, want %d", res.StatusCode, item.status)
+		}
+	}
+	for _, item := range []struct {
+		client *http.Client
+		path   string
+		want   []string
+		deny   []string
+	}{
+		{admin, "/tastings", []string{"Admin private"}, []string{"Shared example", "Admin shared", "Member private"}},
+		{member, "/tastings", []string{"Member private"}, []string{"Shared example", "Admin shared", "Admin private"}},
+		{anon, "/tastings", nil, []string{"Shared example", "Admin shared", "Admin private", "Member private"}},
+		{admin, "/examples", []string{"Shared example", "Admin shared", "API shared"}, []string{"Admin private", "Member private"}},
+		{member, "/examples", []string{"Shared example", "Admin shared", "API shared"}, []string{"Admin private", "Member private"}},
+		{anon, "/examples", []string{"Shared example", "Admin shared", "API shared"}, []string{"Admin private", "Member private"}},
+	} {
+		code, body := request(item.client, "GET", item.path, nil, "")
+		if code != http.StatusOK {
+			t.Fatalf("%s returned %d", item.path, code)
+		}
+		for _, name := range item.want {
+			if !strings.Contains(body, "<h2>"+name+"</h2>") {
+				t.Fatalf("%s missing %s", item.path, name)
+			}
+		}
+		for _, name := range item.deny {
+			if strings.Contains(body, "<h2>"+name+"</h2>") {
+				t.Fatalf("%s unexpectedly includes %s", item.path, name)
+			}
+		}
+	}
+	for _, item := range []struct {
+		client *http.Client
+		want   bool
+	}{{admin, true}, {member, false}} {
+		code, body := request(item.client, "GET", "/tastings/new", nil, "")
+		if code != http.StatusOK || strings.Contains(body, `name="visibility"`) != item.want {
+			t.Fatalf("visibility choice for admin=%v: %d", item.want, code)
+		}
+	}
 	for _, item := range []struct {
 		client *http.Client
 		want   string
@@ -193,8 +263,8 @@ func TestAuthenticationAndJournalIsolation(t *testing.T) {
 			}
 		}
 	}
-	var adminID, memberID, exampleID int64
-	for name, id := range map[string]*int64{"Admin private": &adminID, "Member private": &memberID, "Shared example": &exampleID} {
+	var adminID, memberID, exampleID, sharedID int64
+	for name, id := range map[string]*int64{"Admin private": &adminID, "Member private": &memberID, "Shared example": &exampleID, "Admin shared": &sharedID} {
 		if err := pool.QueryRow(ctx, "SELECT id FROM tastings WHERE name=$1", name).Scan(id); err != nil {
 			t.Fatal(err)
 		}
@@ -218,6 +288,12 @@ func TestAuthenticationAndJournalIsolation(t *testing.T) {
 	}
 	if code, _ := post(member, fmt.Sprintf("/tastings/%d/delete", exampleID), url.Values{}); code != http.StatusNotFound {
 		t.Fatalf("member deleted example: %d", code)
+	}
+	if code, _ := post(member, fmt.Sprintf("/tastings/%d", sharedID), url.Values{"name": {"stolen"}}); code != http.StatusNotFound {
+		t.Fatalf("member edited shared example: %d", code)
+	}
+	if code, _ := post(admin, fmt.Sprintf("/tastings/%d", sharedID), url.Values{"name": {"Shared updated"}}); code != http.StatusSeeOther {
+		t.Fatalf("admin edit shared example: %d", code)
 	}
 	if code, _ := request(member, "POST", fmt.Sprintf("/tastings/%d/delete", memberID), strings.NewReader(""), "application/x-www-form-urlencoded"); code != http.StatusForbidden {
 		t.Fatalf("missing CSRF returned %d", code)
