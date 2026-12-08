@@ -1,0 +1,12 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: tasting-journals
+resources:
+  - ../dev
+  - proxy.yaml
+patches:
+  - target: {kind: Deployment, name: tasting-journals}
+    patch: |-
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value: {name: AUTH_SECURE_COOKIES, value: "true"}

@@ -118,7 +118,7 @@ A missing record should return HTTP 404. If it returns 500, inspect the app logs
 
 ## List and search tastings
 
-List all records:
+List public examples (or include an authenticated session cookie to list your private records):
 
 ```bash
 curl --fail --silent --show-error "$BASE_URL/api/tastings"
@@ -134,76 +134,15 @@ curl --fail --silent --show-error \
 
 `--data-urlencode` safely handles spaces and special characters in search terms.
 
-## Create a test tasting
+## Test changes and validation
 
-Use a clearly named local test record:
+Sign in and create, update and delete a clearly named test tasting in the browser. API write requests
+require an authenticated session, the CSRF cookie and token, and a matching Origin or Referer; see
+[Accounts and journal privacy](DEVELOPMENT.md#accounts-and-journal-privacy). An unauthenticated
+request or one without a valid CSRF token cannot test input validation.
 
-```bash
-curl --fail --silent --show-error \
-  -X POST "$BASE_URL/api/tastings" \
-  -H 'Content-Type: application/json' \
-  -d '{
-    "name": "Troubleshooting Dram",
-    "distillery": "Local Test Distillery",
-    "region": "Test Region",
-    "country": "Scotland",
-    "age": 12,
-    "abv": 46,
-    "caskType": "Ex-bourbon",
-    "rating": 80,
-    "tags": ["local-test"],
-    "nose": "Test nose",
-    "palate": "Test palate",
-    "finish": "Test finish",
-    "overall": "Test record",
-    "whatLearned": "This record is for local troubleshooting."
-  }'
-```
-
-The response should return HTTP 201 and include the generated `id`.
-
-## Update a test tasting
-
-Replace `ID` with the generated ID:
-
-```bash
-ID=1
-curl --fail --silent --show-error \
-  -X PUT "$BASE_URL/api/tastings/$ID" \
-  -H 'Content-Type: application/json' \
-  -d '{
-    "name": "Updated Troubleshooting Dram",
-    "rating": 85,
-    "overall": "Updated local test record"
-  }'
-```
-
-## Delete a test tasting
-
-Only delete records created for local testing:
-
-```bash
-curl --fail --silent --show-error \
-  -X DELETE \
-  --write-out '\nHTTP %{http_code}\n' \
-  "$BASE_URL/api/tastings/$ID"
-```
-
-A successful delete returns HTTP 204.
-
-## Validate malformed input
-
-The API should reject an empty name:
-
-```bash
-curl --silent --show-error \
-  -X POST "$BASE_URL/api/tastings" \
-  -H 'Content-Type: application/json' \
-  -d '{"rating": 90}' \
-  --write-out '\nHTTP %{http_code}\n'
-```
-
-It should return HTTP 400. Ratings outside `0` to `100` and ABV values outside `0` to `100` should also be rejected.
+An authenticated request should reject an empty name with HTTP 400. Ratings outside `0` to `100` and
+ABV values outside `0` to `100` should also be rejected. Only delete records created for testing.
 
 ## Test forwarded IP logging
 

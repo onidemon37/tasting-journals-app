@@ -25,10 +25,11 @@ The app itself is instrumented end-to-end. Today:
   them to Loki. You can see the app's actual log lines in Grafana right now.
 - **Metrics**: real for both PostgreSQL (via `postgres-exporter`) and the app itself, which
   exposes native Prometheus metrics at `GET /metrics` (`app_http_requests_total`,
-  `app_http_request_duration_seconds`).
-- **Traces**: real — the app uses the OpenTelemetry Go SDK to export a span per HTTP request
-  via OTLP/gRPC to `otel-collector`, which forwards them to Tempo. Trace/span IDs are also
-  included in the app's structured logs for Loki\u2194Tempo correlation.
+  `app_http_request_duration_seconds`, and `app_database_query_duration_seconds`).
+- **Traces**: real — the app uses the OpenTelemetry Go SDK to export HTTP request spans
+  and PostgreSQL query child spans via OTLP/gRPC to `otel-collector`, which forwards them to
+  Tempo. Trace/span IDs are also included in the app's structured logs for Loki\u2194Tempo
+  correlation.
 
 The `telemetrygen-traces`/`telemetrygen-metrics` services (behind the `synthetic` profile)
 are still available if you want extra synthetic sample data unrelated to real app traffic.
@@ -91,12 +92,16 @@ The app exposes native Prometheus metrics at `GET /metrics` (job `app` in
 
 - `app_http_requests_total{method, route, status}` — request counter.
 - `app_http_request_duration_seconds{method, route}` — request duration histogram.
+- `app_database_query_duration_seconds{outcome}` — PostgreSQL query duration histogram, with
+  `success` or `error` outcomes. Query time includes consuming rows until they are closed.
+  SQL statements, parameters, and database error messages are not included in query spans.
 
 Explore ad hoc: **Explore** → datasource **Prometheus** → try:
 
 - `sum by (route) (rate(app_http_requests_total[5m]))` — request rate per route.
 - `sum by (status) (rate(app_http_requests_total[5m]))` — request rate per status code.
 - `histogram_quantile(0.95, sum by (le, route) (rate(app_http_request_duration_seconds_bucket[5m])))` — p95 latency per route.
+- `sum(rate(app_database_query_duration_seconds_count{outcome="error"}[5m]))` — database query errors per second.
 
 ## Viewing traces in Grafana (works today)
 
@@ -112,9 +117,9 @@ HTTP request via OTLP/gRPC to the collector, which forwards them to Tempo.
 5. Click into a trace to see its spans, or copy its trace ID to cross-reference in Loki
    (every app log line includes `trace_id`/`span_id` fields — see the LogQL section above).
 
-Tracing is optional and controlled entirely by env vars on the `app` service: it's a no-op
-(no network calls, no overhead) unless `OTEL_EXPORTER_OTLP_ENDPOINT` is set, which it is by
-default in [`docker-compose.yml`](../docker-compose.yml).
+Tracing is optional and controlled by env vars on the `app` service: no spans are exported
+unless `OTEL_EXPORTER_OTLP_ENDPOINT` is set, which it is by default in
+[`docker-compose.yml`](../docker-compose.yml). Metrics remain enabled without tracing.
 
 ### Searching traces (TraceQL)
 
@@ -130,8 +135,9 @@ TraceQL filters on span/resource attributes, similar to PromQL/LogQL:
 | `{ duration > 100ms }` | slow requests — good for finding latency outliers |
 | `{ .service.name = "tasting-journals-app" && duration > 50ms }` | combine conditions with `&&` |
 
-Currently each trace has a single span (the HTTP request as a whole) — see "Adding child
-spans" below to break a trace down into sub-operations (e.g. DB query vs. handler logic).
+Requests continue incoming W3C `traceparent` context when present. PostgreSQL queries are
+recorded as `postgres.query` child spans; errors are marked without recording their messages.
+On SIGTERM or SIGINT the server drains requests and flushes buffered spans before exit.
 
 ### Correlating traces with logs and metrics
 
@@ -147,19 +153,17 @@ spans" below to break a trace down into sub-operations (e.g. DB query vs. handle
 
 ### Adding child spans (going deeper)
 
-Right now every trace is one flat span per request — useful for "was this request
-slow/did it error," but not for "which part was slow." To break a trace down into
-sub-operations, start a child span around specific work inside a handler, e.g.:
+To trace additional non-database work inside a handler, start a child span, e.g.:
 
 ```go
-ctx, span := tracer.Start(ctx, "db.query.list_tastings")
+ctx, span := tracer.Start(ctx, "operation.name")
 defer span.End()
 rows, err := pool.Query(ctx, "...")
 ```
 
 As long as the same `ctx` (derived from the request's context) is passed through, the SDK
 automatically nests the child span under the request span, and the trace view in Grafana
-shows a waterfall breakdown (HTTP span → DB span → ...) with each segment's duration.
+shows a waterfall breakdown with each segment's duration.
 
 ## Building your own dashboard
 

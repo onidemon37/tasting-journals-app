@@ -27,7 +27,7 @@ help:
 		'  make image-run     Run app and PostgreSQL with Docker Compose' \
 		'  make docker-test   Smoke-test the Docker Compose application' \
 		'  make k8s-render    Render reusable Kubernetes manifests' \
-		'  make k8s-validate  Render all local Kubernetes manifests' \
+		'  make k8s-validate  Render Kubernetes base, overlays, and local example' \
 		'  make k8s-load      Load the image into Minikube or Kind' \
 		'  make k8s-apply      Apply the local Kubernetes example' \
 		'  make k8s-status     Show local Kubernetes resources' \
@@ -108,6 +108,10 @@ k8s-render:
 	kubectl kustomize deploy/base >/dev/null
 
 k8s-validate: k8s-render
+	kubectl kustomize deploy/overlays/dev >/dev/null
+	kubectl kustomize deploy/overlays/lab >/dev/null
+	kubectl kustomize deploy/overlays/local-https >/dev/null
+	kubectl kustomize deploy/overlays/prod >/dev/null
 	kubectl kustomize optional/local-kubernetes >/dev/null
 	printf '%s\n' 'Kubernetes manifests are valid.'
 

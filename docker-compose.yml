@@ -22,11 +22,12 @@ services:
     environment:
       DATABASE_URL: postgres://tasting_journals:dev-only-password@postgres:5432/tasting_journals?sslmode=disable
       APP_NAME: Sociedade 67
+      AUTH_SECURE_COOKIES: "false"
       OTEL_EXPORTER_OTLP_ENDPOINT: otel-collector:4317
       OTEL_SERVICE_NAME: tasting-journals-app
       OTEL_EXPORTER_OTLP_INSECURE: "true"
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
 
   postgres-exporter:
     image: quay.io/prometheuscommunity/postgres-exporter:latest
