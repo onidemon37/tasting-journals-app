@@ -37,10 +37,10 @@ http://127.0.0.1:8080
 
 Useful URLs:
 
-- Journal: http://127.0.0.1:8080/tastings
-- New tasting: http://127.0.0.1:8080/tastings/new
-- Health: http://127.0.0.1:8080/healthz
-- Readiness: http://127.0.0.1:8080/readyz
+- Journal: <http://127.0.0.1:8080/tastings>
+- New tasting: <http://127.0.0.1:8080/tastings/new>
+- Health: <http://127.0.0.1:8080/healthz>
+- Readiness: <http://127.0.0.1:8080/readyz>
 
 Stop the stack:
 
