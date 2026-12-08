@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/onidemon37/tasting-journals-app/compare/v0.2.0...v0.3.0) (2026-12-08)
+
+
+### Features
+
+* **telemetry:** adding better telemetry ([f1c86d4](https://github.com/onidemon37/tasting-journals-app/commit/f1c86d49de62194360429097d31b50dafb7b7e1c))
+
 ## [0.2.0](https://github.com/onidemon37/tasting-journals-app/compare/v0.1.0...v0.2.0) (2026-12-05)
 
 
