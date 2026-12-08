@@ -9,13 +9,14 @@ import (
 	"fmt"
 	"html/template"
 	"io"
-	"log"
 	"log/slog"
 	"net"
 	"net/http"
 	"os"
+	"os/signal"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -26,6 +27,7 @@ import (
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
 )
 
@@ -87,32 +89,42 @@ var errTastingNotFound = errors.New("tasting not found")
 
 func main() {
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, nil)))
+	if err := run(); err != nil {
+		slog.Error("server stopped", "error", err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
 	ctx := context.Background()
 
 	shutdownTracing, err := setupTracing(ctx)
 	if err != nil {
 		slog.Default().Error("tracing setup failed, continuing without it", "error", err)
 	} else {
-		defer shutdownTracing(ctx)
+		defer func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if err := shutdownTracing(ctx); err != nil {
+				slog.Error("tracing shutdown failed", "error", err)
+			}
+		}()
 	}
 
 	databaseURL := os.Getenv("DATABASE_URL")
 	if databaseURL == "" {
-		log.Fatal("DATABASE_URL is required")
+		return errors.New("DATABASE_URL is required")
 	}
-	pool, err := pgxpool.New(ctx, databaseURL)
+	pool, err := newDatabasePool(ctx, databaseURL)
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
 	defer pool.Close()
 	if err := migrate(ctx, pool); err != nil {
-		log.Fatal(err)
+		return err
 	}
 	if len(os.Args) > 1 {
-		if err := runAdminCommand(ctx, pool, os.Args[1:], os.Stdin); err != nil {
-			log.Fatal(err)
-		}
-		return
+		return runAdminCommand(ctx, pool, os.Args[1:], os.Stdin)
 	}
 
 	templates := make(map[string]*template.Template)
@@ -122,12 +134,36 @@ func main() {
 	}
 	secureCookies := env("AUTH_SECURE_COOKIES", "true")
 	if secureCookies != "true" && secureCookies != "false" {
-		log.Fatal("AUTH_SECURE_COOKIES must be true or false")
+		return errors.New("AUTH_SECURE_COOKIES must be true or false")
 	}
 	app := &App{db: pool, templates: templates, secureCookies: secureCookies == "true"}
 	server := &http.Server{Addr: env("APP_ADDRESS", ":8080"), Handler: app.routes(), ReadHeaderTimeout: 5 * time.Second}
 	slog.Default().Info("server listening", "address", server.Addr)
-	log.Fatal(server.ListenAndServe())
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return serve(ctx, server)
+}
+
+func serve(ctx context.Context, server *http.Server) error {
+	result := make(chan error, 1)
+	go func() { result <- server.ListenAndServe() }()
+	select {
+	case err := <-result:
+		if !errors.Is(err, http.ErrServerClosed) {
+			return err
+		}
+		return nil
+	case <-ctx.Done():
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := server.Shutdown(shutdownCtx); err != nil {
+			return fmt.Errorf("shut down HTTP server: %w", err)
+		}
+		if err := <-result; !errors.Is(err, http.ErrServerClosed) {
+			return err
+		}
+		return nil
+	}
 }
 
 func env(key, fallback string) string {
@@ -218,7 +254,8 @@ func logging(mux *http.ServeMux, middleware func(http.Handler) http.Handler) htt
 			route = "unmatched"
 		}
 
-		ctx, span := tracer.Start(r.Context(), route, trace.WithSpanKind(trace.SpanKindServer))
+		parent := propagation.TraceContext{}.Extract(r.Context(), propagation.HeaderCarrier(r.Header))
+		ctx, span := tracer.Start(parent, route, trace.WithSpanKind(trace.SpanKindServer))
 		span.SetAttributes(
 			attribute.String("http.method", r.Method),
 			attribute.String("http.route", route),
